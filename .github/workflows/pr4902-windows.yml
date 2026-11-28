@@ -63,7 +63,12 @@ jobs:
           Write-Host "CARGO_TARGET_DIR present: $(Test-Path Env:CARGO_TARGET_DIR)"
           Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
           hyb.exe build bridge.hy -o bridge.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge build failed' }
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Retrying with only the extracted static library timestamp changed'
+            (Get-Item (Join-Path $crate 'target/release/libhyrt.a')).LastWriteTimeUtc = [DateTime]::UtcNow
+            hyb.exe build bridge.hy -o bridge.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge build failed after refreshing the library timestamp' }
+          }
           $bridgeOutput = .\bridge.exe
           if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge execution failed' }
           $result = ($bridgeOutput -join "`n") | ConvertFrom-Json
