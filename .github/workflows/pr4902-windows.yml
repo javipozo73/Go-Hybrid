@@ -1,4 +1,4 @@
-name: Verify PR 4902 on Windows
+name: Verify issue 4924 on Windows
 on:
   push:
     branches: [verify/pr4902-windows]
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: 5071ce8e2a4954871a07a305c076ad111e3f5fbc
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
@@ -26,7 +26,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'MinGW is unavailable' }
           rustup toolchain install 1.99.0 --profile minimal --target x86_64-pc-windows-gnu
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain setup failed' }
-      - name: Package main with the repository release script
+      - name: Package Windows and check the bridge smoke result
         shell: bash
         env:
           RUSTUP_TOOLCHAIN: '1.99.0'
@@ -35,7 +35,10 @@ jobs:
           HYB_PKG_ARCH: amd64
           HYB_RUST_TARGET: x86_64-pc-windows-gnu
           HYB_CC: gcc
-        run: sh tools/package_release.sh v0.0.0-windows-test
+        run: |
+          set -euo pipefail
+          sh tools/package_release.sh v0.0.0-windows-test | tee package-smoke.log
+          grep -F "bridge smoke PASS (windows/amd64" package-smoke.log
       - name: Build and run the packaged bridge without Rust
         shell: pwsh
         run: |
