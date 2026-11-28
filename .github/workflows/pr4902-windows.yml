@@ -8,7 +8,7 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v6
         with:
@@ -18,73 +18,57 @@ jobs:
         with:
           go-version: '1.26.9'
           cache: false
-      - name: Run the documented commands on the Windows release
+      - name: Prepare the pinned GNU targets
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
-            choco install mingw -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'MinGW installation failed' }
-            $env:Path = "C:\\ProgramData\\mingw64\\mingw64\\bin;$env:Path"
-          }
           gcc --version
           if ($LASTEXITCODE -ne 0) { throw 'MinGW is unavailable' }
-          $env:HYB_PINNED_RUST = '1.99.0'
           rustup toolchain install 1.99.0 --profile minimal --target x86_64-pc-windows-gnu
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain setup failed' }
-          Push-Location compiler
-          cargo +1.99.0 build --locked --release -p hyb --target x86_64-pc-windows-gnu
-          if ($LASTEXITCODE -ne 0) { throw 'Compiling current hyb failed' }
-          $newCli = (Resolve-Path 'target/x86_64-pc-windows-gnu/release/hyb.exe').Path
-          Pop-Location
+      - name: Package main with the repository release script
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: '1.99.0'
+          HYB_PINNED_RUST: '1.99.0'
+          HYB_PKG_OS: windows
+          HYB_PKG_ARCH: amd64
+          HYB_RUST_TARGET: x86_64-pc-windows-gnu
+          HYB_CC: gcc
+        run: sh tools/package_release.sh v0.0.0-windows-test
+      - name: Build and run the packaged bridge without Rust
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           $env:Path = (($env:Path -split ';') | Where-Object {
             $_ -and -not (Test-Path (Join-Path $_ 'rustc.exe')) -and -not (Test-Path (Join-Path $_ 'cargo.exe'))
           }) -join ';'
           if ((Get-Command rustc -ErrorAction SilentlyContinue) -or (Get-Command cargo -ErrorAction SilentlyContinue)) {
-            throw 'Expected a Rust-free PATH for the release smoke test'
+            throw 'Expected a Rust-free PATH'
           }
-          $release = 'https://github.com/limitlessprojects/Go-Hybrid/releases/download/v0.1.0'
-          $asset = 'hybrid-v0.1.0-windows-amd64.tar.gz'
-          $root = Join-Path $env:RUNNER_TEMP 'Hybrid Windows Smoke'
+          Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+          $root = Join-Path $env:RUNNER_TEMP 'Hybrid Main Package'
           New-Item -ItemType Directory -Path $root | Out-Null
-          Set-Location $root
-          Invoke-WebRequest "$release/$asset" -OutFile $asset
-          Invoke-WebRequest "$release/$asset.sha256" -OutFile "$asset.sha256"
-          $expected = ((Get-Content "$asset.sha256" -Raw) -split '\s+')[0]
-          if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash $asset -Algorithm SHA256).Hash -ne $expected) {
+          $asset = 'hybrid-v0.0.0-windows-test-windows-amd64.tar.gz'
+          $archive = Join-Path $env:GITHUB_WORKSPACE "dist/$asset"
+          $expected = ((Get-Content "$archive.sha256" -Raw) -split '\s+')[0]
+          if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) {
             throw 'Release checksum mismatch'
           }
-          tar -xzf $asset
+          tar -xzf $archive -C $root
           if ($LASTEXITCODE -ne 0) { throw 'Cannot extract release' }
-          Set-Location (Join-Path $root 'hybrid-v0.1.0')
-          Invoke-WebRequest 'https://raw.githubusercontent.com/limitlessprojects/Go-Hybrid/5071ce8e2a4954871a07a305c076ad111e3f5fbc/examples/01-hello/program.hy' -OutFile program.hy
+          Set-Location (Join-Path $root 'hybrid-v0.0.0-windows-test')
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'examples/05-json-transform/program.hy') program.hy
           $releaseDir = (Get-Location).Path
           $env:HYB_RUNTIME_DIR = Join-Path $releaseDir 'runtime'
           $env:Path = "$releaseDir;$env:Path"
+          $env:HYB_DEBUG_LIB = '1'
           hyb.exe build program.hy -o app.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Hybrid build failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged bridge build failed' }
           $output = .\app.exe
-          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'hello, Hybrid!') {
-            throw "Unexpected program output: $output"
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged bridge execution failed' }
+          $result = ($output -join "`n") | ConvertFrom-Json
+          if ($result.active.Count -ne 1 -or $result.active[0] -ne 'ada') {
+            throw "Unexpected bridge program output: $output"
           }
           $output
-          Invoke-WebRequest 'https://raw.githubusercontent.com/limitlessprojects/Go-Hybrid/5071ce8e2a4954871a07a305c076ad111e3f5fbc/examples/05-json-transform/program.hy' -OutFile bridge.hy
-          $crate = Join-Path $env:HYB_RUNTIME_DIR 'rust/hyrt'
-          Get-Item (Join-Path $crate 'target/release/libhyrt.a'), (Join-Path $crate 'Cargo.toml'), (Join-Path $crate 'src/lib.rs') |
-            Select-Object Name, Length, LastWriteTimeUtc | Format-Table
-          Write-Host "CARGO_TARGET_DIR present: $(Test-Path Env:CARGO_TARGET_DIR)"
-          Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-          $env:HYB_DEBUG_LIB = '1'
-          hyb.exe build bridge.hy -o old-bridge.exe
-          $oldExit = $LASTEXITCODE
-          Write-Host "Released CLI exit: $oldExit"
-          Copy-Item $newCli (Join-Path $releaseDir 'hyb-current.exe')
-          .\hyb-current.exe build bridge.hy -o bridge.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Current Hybrid bridge build failed' }
-          $bridgeOutput = .\bridge.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge execution failed' }
-          $result = ($bridgeOutput -join "`n") | ConvertFrom-Json
-          if ($result.active.Count -ne 1 -or $result.active[0] -ne 'ada') {
-            throw "Unexpected bridge program output: $bridgeOutput"
-          }
-          $bridgeOutput
