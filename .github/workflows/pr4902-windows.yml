@@ -10,6 +10,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 5071ce8e2a4954871a07a305c076ad111e3f5fbc
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26.9'
@@ -25,6 +29,14 @@ jobs:
           }
           gcc --version
           if ($LASTEXITCODE -ne 0) { throw 'MinGW is unavailable' }
+          $env:HYB_PINNED_RUST = '1.99.0'
+          rustup toolchain install 1.99.0 --profile minimal --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain setup failed' }
+          Push-Location compiler
+          cargo +1.99.0 build --locked --release -p hyb --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw 'Compiling current hyb failed' }
+          $newCli = (Resolve-Path 'target/x86_64-pc-windows-gnu/release/hyb.exe').Path
+          Pop-Location
           $env:Path = (($env:Path -split ';') | Where-Object {
             $_ -and -not (Test-Path (Join-Path $_ 'rustc.exe')) -and -not (Test-Path (Join-Path $_ 'cargo.exe'))
           }) -join ';'
@@ -63,8 +75,12 @@ jobs:
           Write-Host "CARGO_TARGET_DIR present: $(Test-Path Env:CARGO_TARGET_DIR)"
           Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
           $env:HYB_DEBUG_LIB = '1'
-          hyb.exe build bridge.hy -o bridge.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge build failed' }
+          hyb.exe build bridge.hy -o old-bridge.exe
+          $oldExit = $LASTEXITCODE
+          Write-Host "Released CLI exit: $oldExit"
+          Copy-Item $newCli (Join-Path $releaseDir 'hyb-current.exe')
+          .\hyb-current.exe build bridge.hy -o bridge.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Current Hybrid bridge build failed' }
           $bridgeOutput = .\bridge.exe
           if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge execution failed' }
           $result = ($bridgeOutput -join "`n") | ConvertFrom-Json
