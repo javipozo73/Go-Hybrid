@@ -57,6 +57,11 @@ jobs:
           }
           $output
           Invoke-WebRequest 'https://raw.githubusercontent.com/limitlessprojects/Go-Hybrid/5071ce8e2a4954871a07a305c076ad111e3f5fbc/examples/05-json-transform/program.hy' -OutFile bridge.hy
+          $crate = Join-Path $env:HYB_RUNTIME_DIR 'rust/hyrt'
+          Get-Item (Join-Path $crate 'target/release/libhyrt.a'), (Join-Path $crate 'Cargo.toml'), (Join-Path $crate 'src/lib.rs') |
+            Select-Object Name, Length, LastWriteTimeUtc | Format-Table
+          Write-Host "CARGO_TARGET_DIR present: $(Test-Path Env:CARGO_TARGET_DIR)"
+          Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
           hyb.exe build bridge.hy -o bridge.exe
           if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge build failed' }
           $bridgeOutput = .\bridge.exe
