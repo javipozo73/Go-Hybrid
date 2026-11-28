@@ -25,6 +25,12 @@ jobs:
           }
           gcc --version
           if ($LASTEXITCODE -ne 0) { throw 'MinGW is unavailable' }
+          $env:Path = (($env:Path -split ';') | Where-Object {
+            $_ -and -not (Test-Path (Join-Path $_ 'rustc.exe')) -and -not (Test-Path (Join-Path $_ 'cargo.exe'))
+          }) -join ';'
+          if ((Get-Command rustc -ErrorAction SilentlyContinue) -or (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            throw 'Expected a Rust-free PATH for the release smoke test'
+          }
           $release = 'https://github.com/limitlessprojects/Go-Hybrid/releases/download/v0.1.0'
           $asset = 'hybrid-v0.1.0-windows-amd64.tar.gz'
           $root = Join-Path $env:RUNNER_TEMP 'Hybrid Windows Smoke'
