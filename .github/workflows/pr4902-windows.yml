@@ -1,0 +1,52 @@
+name: Verify PR 4902 on Windows
+on:
+  push:
+    branches: [verify/pr4902-windows]
+    paths: [.github/workflows/pr4902-windows.yml]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.9'
+          cache: false
+      - name: Run the documented commands on the Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            choco install mingw -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'MinGW installation failed' }
+            $env:Path = "C:\\ProgramData\\mingw64\\mingw64\\bin;$env:Path"
+          }
+          gcc --version
+          if ($LASTEXITCODE -ne 0) { throw 'MinGW is unavailable' }
+          $release = 'https://github.com/limitlessprojects/Go-Hybrid/releases/download/v0.1.0'
+          $asset = 'hybrid-v0.1.0-windows-amd64.tar.gz'
+          $root = Join-Path $env:RUNNER_TEMP 'Hybrid Windows Smoke'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          Set-Location $root
+          Invoke-WebRequest "$release/$asset" -OutFile $asset
+          Invoke-WebRequest "$release/$asset.sha256" -OutFile "$asset.sha256"
+          $expected = ((Get-Content "$asset.sha256" -Raw) -split '\s+')[0]
+          if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash $asset -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Release checksum mismatch'
+          }
+          tar -xzf $asset
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract release' }
+          Set-Location (Join-Path $root 'hybrid-v0.1.0')
+          Invoke-WebRequest 'https://raw.githubusercontent.com/limitlessprojects/Go-Hybrid/5071ce8e2a4954871a07a305c076ad111e3f5fbc/examples/01-hello/program.hy' -OutFile program.hy
+          $releaseDir = (Get-Location).Path
+          $env:HYB_RUNTIME_DIR = Join-Path $releaseDir 'runtime'
+          $env:Path = "$releaseDir;$env:Path"
+          hyb.exe build program.hy -o app.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Hybrid build failed' }
+          $output = .\app.exe
+          if ($LASTEXITCODE -ne 0 -or $output -notcontains 'hello, Hybrid!') {
+            throw "Unexpected program output: $output"
+          }
+          $output
