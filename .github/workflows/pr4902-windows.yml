@@ -56,3 +56,13 @@ jobs:
             throw "Unexpected program output: $output"
           }
           $output
+          Invoke-WebRequest 'https://raw.githubusercontent.com/limitlessprojects/Go-Hybrid/5071ce8e2a4954871a07a305c076ad111e3f5fbc/examples/05-json-transform/program.hy' -OutFile bridge.hy
+          hyb.exe build bridge.hy -o bridge.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge build failed' }
+          $bridgeOutput = .\bridge.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Hybrid bridge execution failed' }
+          $result = ($bridgeOutput -join "`n") | ConvertFrom-Json
+          if ($result.active.Count -ne 1 -or $result.active[0] -ne 'ada') {
+            throw "Unexpected bridge program output: $bridgeOutput"
+          }
+          $bridgeOutput
