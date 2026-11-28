@@ -171,6 +171,21 @@ class PackageReleaseIsolationTests(unittest.TestCase):
         self.assertTrue(self.log.is_file(), "the smoke never ran hyb")
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
+    def test_failed_smoke_removes_extracted_archive(self):
+        fake_hyb = Path(self.env["HYB_TEST_FAKE_HYB"])
+        fake_hyb.write_text(fake_hyb.read_text().replace("hello, Hybrid!", "bad output"))
+
+        result = subprocess.run(
+            ["sh", str(self.repo / "tools" / "package_release.sh"), VERSION],
+            env=self.env, cwd=self.root,
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SMOKE FAILED", result.stderr)
+        smoke_dir = Path(self.smoke_env()[0]["exe"]).parent.parent
+        self.assertFalse(smoke_dir.exists(), f"left extraction behind at {smoke_dir}")
+
     def test_clean_env_ships_fresh_artifacts_checksum_and_fresh_lib(self):
         self.package()
         self.assertEqual(
@@ -218,6 +233,57 @@ class PackageReleaseIsolationTests(unittest.TestCase):
             (self.repo / "runtime" / "rust" / "hyrt" / "target" / "release" / "libhyrt.a").read_text(),
             "FRESH-LIB\n",
         )
+
+    def test_cross_linker_path_with_spaces_reaches_both_cargo_builds(self):
+        triple = "aarch64-unknown-linux-gnu"
+        linker = str(self.root / "tool chain" / "target gcc")
+        cargo = self.cargo_bin / "cargo"
+        source = cargo.read_text()
+        cargo.write_text(source.replace(
+            "#!/bin/sh\n",
+            '#!/bin/sh\nprintf "%s\\n" "$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER" >> "$LINKER_LOG"\n',
+            1,
+        ))
+        log = self.root / "linker.log"
+        self.package(HYB_RUST_TARGET=triple, HYB_CC=linker, LINKER_LOG=str(log))
+        self.assertEqual(log.read_text().splitlines(), [linker, linker])
+
+    def test_arm64_smoke_preserves_cross_linker_executable(self):
+        compiler = self.root / "tool chain" / "target gcc"
+        compiler.parent.mkdir()
+        compiler.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CC_LOG"\n')
+        compiler.chmod(0o755)
+        qemu = self.gobin / "qemu-test"
+        qemu.write_text(
+            '#!/bin/sh\ncase "$1" in */json) echo \'"ada"\';; *) exec "$@";; esac\n'
+        )
+        qemu.chmod(0o755)
+        hyb = Path(self.env["HYB_TEST_FAKE_HYB"])
+        hyb.write_text(hyb.read_text().replace('out=""', '"$CC" smoke-probe || exit\nout=""'))
+        log = self.root / "cc.log"
+        self.package(
+            HYB_RUST_TARGET="aarch64-unknown-linux-gnu", HYB_PKG_ARCH="arm64",
+            HYB_QEMU=str(qemu), HYB_CC=str(compiler), CC_LOG=str(log),
+        )
+        self.assertEqual(log.read_text().splitlines(), ["smoke-probe", "smoke-probe"])
+
+    def test_windows_bridge_failure_rejects_tarball(self):
+        fake = Path(self.env["HYB_TEST_FAKE_HYB"])
+        marker = 'log="${HYB_TEST_LOG:?}"'
+        reject_bridge = (
+            'case "$2" in */05-json-transform/program.hy) '
+            'echo "fixture: bridge cannot link" >&2; exit 42;; esac\n'
+        )
+        fake.write_text(fake.read_text().replace(marker, reject_bridge + marker))
+        result = subprocess.run(
+            ["sh", str(self.repo / "tools" / "package_release.sh"), VERSION],
+            env={**self.env, "HYB_PKG_OS": "windows"}, cwd=self.root,
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertIn("smoke PASS (windows/amd64)", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("fixture: bridge cannot link", result.stderr)
+        self.assertIn("BRIDGE SMOKE FAILED (windows/amd64", result.stderr)
 
     def test_cross_target_ships_triple_artifacts_not_the_native_tree(self):
         triple = "aarch64-unknown-linux-gnu"
