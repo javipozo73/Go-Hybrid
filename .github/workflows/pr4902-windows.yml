@@ -1,4 +1,4 @@
-name: Verify issue 4924 on Windows
+name: Verify combined release patches on Windows
 on:
   push:
     branches: [verify/pr4902-windows]
@@ -38,6 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           sh tools/package_release.sh v0.0.0-windows-test | tee package-smoke.log
+          grep -F "smoke PASS (windows/amd64):" package-smoke.log
           grep -F "bridge smoke PASS (windows/amd64" package-smoke.log
       - name: Build and run the packaged bridge without Rust
         shell: pwsh
